@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.torn.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <meta name="referrer" content="no-referrer">
+  <title>Torn Log Dashboard</title>
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body class="logged-out">
+  <header class="top">
+    <h1>Torn Log Dashboard</h1>
+    <div class="user app-only" id="userBadge"></div>
+    <div class="meter" id="meter" title="API requests this app sent in the last 60 seconds (hard cap 50; Torn allows 60)">
+      <span class="meter-label">API calls, last 60s</span>
+      <span class="meter-bar"><span id="meterFill"></span></span>
+      <span id="meterText" class="meter-num">0 / 50</span>
+    </div>
+    <div class="actions app-only">
+      <button id="syncBtn" class="primary">Refresh</button>
+      <button id="stopBtn" hidden>Stop</button>
+      <button id="settingsBtn" aria-expanded="false" aria-controls="settings">Account &amp; data</button>
+    </div>
+  </header>
+
+  <section id="login" class="login card">
+    <h2>Log in with your Torn API key</h2>
+    <p class="hint">Create a key at torn.com → Settings → API Keys. A <b>Limited Access</b> key is enough for logs and is safer than Full Access.</p>
+    <form id="loginForm" class="row" autocomplete="off">
+      <input id="keyInput" type="password" spellcheck="false" placeholder="Paste your 16-character API key" aria-label="Torn API key" required>
+      <button id="showKeyBtn" type="button">Show</button>
+      <button id="loginBtn" type="submit" class="primary">Log in</button>
+    </form>
+    <p id="loginMsg" class="hint" role="status"></p>
+    <p class="hint">Your key is saved only in this browser and sent only to api.torn.com. Logging in uses 1 API request to read your name.</p>
+  </section>
+
+  <main class="app-only">
+    <section id="settings" class="card" hidden>
+      <h2>Account &amp; data</h2>
+      <div id="accountInfo" class="hint"></div>
+      <div class="row">
+        <button id="logoutBtn" type="button">Log out</button>
+        <label class="inline"><input id="logoutWipe" type="checkbox"> Also delete this account's downloaded logs from this browser</label>
+      </div>
+      <hr>
+      <h3>Saved data</h3>
+      <p id="storageInfo" class="hint"></p>
+      <div class="row">
+        <button id="exportBtn" type="button">Download backup file</button>
+        <button id="importBtn" type="button">Restore from backup file</button>
+        <input id="importFile" type="file" accept=".json,application/json" hidden>
+      </div>
+      <p class="hint">A backup file holds every downloaded log entry. Use it to keep a copy, or to move your data to another browser or to the hosted site, without downloading the history from Torn again. Restoring never creates duplicates.</p>
+      <hr>
+      <div class="row">
+        <button id="clearBtn" type="button" class="danger">Delete downloaded logs</button>
+        <span class="hint">Removes this account's stored log entries from this browser. You stay logged in.</span>
+      </div>
+    </section>
+
+    <section class="card status" id="statusCard">
+      <div><strong id="statusMain">Loading…</strong></div>
+      <div id="statusDetail" class="hint"></div>
+    </section>
+
+    <nav class="filters" aria-label="Date range">
+      <span class="hint">Range:</span>
+      <button data-range="7">7 days</button>
+      <button data-range="30">30 days</button>
+      <button data-range="90">90 days</button>
+      <button data-range="365">1 year</button>
+      <button data-range="all" class="on">All time</button>
+    </nav>
+
+    <section class="tiles" id="tiles"></section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Activity over time</h2>
+        <span id="activityUnit" class="hint"></span>
+      </div>
+      <div id="legend" class="legend"></div>
+      <div id="activity" class="chart"></div>
+    </section>
+
+    <div class="grid2">
+      <section class="card">
+        <h2>By category</h2>
+        <p class="hint">Click a category to list its entries below.</p>
+        <div id="cats"></div>
+      </section>
+      <section class="card">
+        <h2>Top log types</h2>
+        <p class="hint">Sums of the numbers in each log type's data. Click a row to list its entries.</p>
+        <div id="types" class="scroll"></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Log entries</h2>
+        <span id="tableCount" class="hint"></span>
+      </div>
+      <div class="row">
+        <input id="search" type="search" placeholder="Search title, category or data…">
+        <select id="catFilter"><option value="">All categories</option></select>
+        <button id="clearFilters" type="button">Clear filters</button>
+      </div>
+      <div class="scroll">
+        <table class="logtable">
+          <thead><tr><th>Time</th><th>Category</th><th>Type</th><th>Details</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="row pager">
+        <button id="prevPage" type="button">Newer</button>
+        <span id="pageInfo" class="hint"></span>
+        <button id="nextPage" type="button">Older</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="tooltip" class="tooltip" role="status" hidden></div>
+</body>
+</html>

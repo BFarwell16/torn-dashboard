@@ -1,0 +1,11 @@
+# Local tool settings
+.claude/
+.vscode/
+node_modules/
+
+# Backup files downloaded from the dashboard contain your Torn logs: never commit them
+torn-logs-*.json
+
+# Secrets, just in case
+.env
+*.key
