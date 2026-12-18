@@ -3,7 +3,10 @@
 // Each log entry is stored under its Torn log id, so the same entry can never
 // be stored twice, no matter how many times it is downloaded or imported.
 
-const DB_VERSION = 1;
+// Version history (upgrades only ADD stores; existing data is never touched):
+//   1: logs, meta
+//   2: + snapshots (daily networth & battle stat values), + cache (Torn reference data)
+const DB_VERSION = 2;
 const LEGACY_DB = 'torn-dashboard'; // single-account database from the first version
 let currentName = null;
 let dbPromise = null;
@@ -13,11 +16,21 @@ function openNamed(name) {
     const req = indexedDB.open(name, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      const logs = db.createObjectStore('logs', { keyPath: 'id' });
-      logs.createIndex('timestamp', 'timestamp');
-      db.createObjectStore('meta', { keyPath: 'k' });
+      if (!db.objectStoreNames.contains('logs')) {
+        const logs = db.createObjectStore('logs', { keyPath: 'id' });
+        logs.createIndex('timestamp', 'timestamp');
+      }
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'k' });
+      if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots', { keyPath: 'date' });
+      if (!db.objectStoreNames.contains('cache')) db.createObjectStore('cache', { keyPath: 'k' });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onblocked = () => reject(new Error('Close other tabs of this dashboard so the data can be upgraded, then reload.'));
+    req.onsuccess = () => {
+      const db = req.result;
+      // A newer version of the app opened in another tab: step aside so it can upgrade.
+      db.onversionchange = () => { db.close(); if (name === currentName) dbPromise = null; };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -109,32 +122,104 @@ async function setMetaMany(obj) {
   await done(tx);
 }
 
-export async function clearAll() {
+/** Delete downloaded logs and the log download position. Keeps history, plans and settings. */
+export async function clearLogs() {
   const db = await open();
   const tx = db.transaction(['logs', 'meta'], 'readwrite');
   tx.objectStore('logs').clear();
-  tx.objectStore('meta').clear();
+  for (const k of SYNC_KEYS) tx.objectStore('meta').delete(k);
   await done(tx);
 }
 
+/** Delete everything stored for this account. */
+export async function clearAll() {
+  const db = await open();
+  const stores = ['logs', 'meta', 'snapshots', 'cache'];
+  const tx = db.transaction(stores, 'readwrite');
+  for (const s of stores) tx.objectStore(s).clear();
+  await done(tx);
+}
+
+// ---------- snapshots: one row per UTC date -------------------------------
+// { date: 'YYYY-MM-DD', ts, networth?, strength?, defense?, speed?, dexterity?, total?, source }
+
+export async function allSnapshots() {
+  const db = await open();
+  const tx = db.transaction('snapshots');
+  const req = tx.objectStore('snapshots').getAll();
+  await done(tx);
+  return req.result.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * Merge values into the snapshot for that date. Live values ('live') always
+ * win over history values ('history') for the same date.
+ */
+export async function putSnapshots(rows) {
+  const db = await open();
+  const tx = db.transaction('snapshots', 'readwrite');
+  const store = tx.objectStore('snapshots');
+  for (const row of rows) {
+    const req = store.get(row.date);
+    req.onsuccess = () => {
+      const old = req.result;
+      if (old && old.source === 'live' && row.source !== 'live') {
+        store.put({ ...row, ...old }); // keep live values, fill only gaps
+      } else {
+        store.put({ ...(old || {}), ...row });
+      }
+    };
+  }
+  await done(tx);
+}
+
+// ---------- cache: Torn reference data (items, gyms) and last results -------
+
+export async function getCache(k) {
+  const db = await open();
+  const tx = db.transaction('cache');
+  const req = tx.objectStore('cache').get(k);
+  await done(tx);
+  return req.result || null; // { k, ts, v }
+}
+
+export async function setCache(k, v) {
+  const db = await open();
+  const tx = db.transaction('cache', 'readwrite');
+  tx.objectStore('cache').put({ k, ts: Date.now(), v });
+  await done(tx);
+}
+
+// ---------- backups ------------------------------------------------------
+
 const SYNC_KEYS = ['highWater', 'backfillDone', 'backfillCursor', 'backfillPages', 'lastRefresh'];
+const SETTING_KEYS = ['battlePlan', 'networthSettings'];
 
 /** Everything for a backup file. */
 export async function exportData() {
   const db = await open();
-  return { logs: await allLogs(), meta: await allMeta(db) };
+  return { logs: await allLogs(), meta: await allMeta(db), snapshots: await allSnapshots() };
 }
 
 /**
  * Merge a backup into the current account. Entries already stored are skipped.
  * The download position is taken from the backup only if nothing has been
  * downloaded here yet; otherwise this browser's own position is kept.
+ * Snapshots are merged by date; settings are taken only if none exist here.
  */
-export async function importData({ logs, meta }) {
+export async function importData({ logs, meta, snapshots }) {
   const hadSync = (await getMeta('highWater')) != null;
   const added = await addLogs(Array.isArray(logs) ? logs : []);
   if (!hadSync && meta && meta.highWater != null) {
     await setMetaMany(Object.fromEntries(SYNC_KEYS.filter(k => k in meta).map(k => [k, meta[k]])));
+  }
+  if (meta) {
+    for (const k of SETTING_KEYS) {
+      if (k in meta && (await getMeta(k)) == null) await setMeta(k, meta[k]);
+    }
+  }
+  if (Array.isArray(snapshots)) {
+    await putSnapshots(snapshots.filter(s => s && /^\d{4}-\d{2}-\d{2}$/.test(s.date)));
   }
   return added.length;
 }

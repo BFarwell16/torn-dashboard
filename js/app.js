@@ -1,5 +1,7 @@
 import { LIMIT, recentRequests, pausedUntil } from './limiter.js';
-import { allLogs, clearAll, useAccount, closeAccount, migrateLegacy, exportData, importData } from './db.js';
+import { allLogs, clearAll, clearLogs, useAccount, closeAccount, migrateLegacy, exportData, importData } from './db.js';
+import { createNetworthTab } from './networth.js';
+import { createBattleTab } from './battlestats.js';
 import { runSync, getSyncState } from './sync.js';
 import { API_ORIGIN, tornGet } from './api.js';
 import { stackedBars, SERIES_VARS, OTHER_VAR, esc, hideTip } from './chart.js';
@@ -348,9 +350,91 @@ async function enterApp() {
   state.logs = []; state.ids.clear(); state.hay.clear();
   addEntries(await allLogs());
   renderAll();
-  await refreshStatus();
+  await showTab(tabFromHash(), false);
   if (moved) $('statusDetail').textContent = `Moved ${fmtInt(moved)} previously downloaded entries into your account. ${$('statusDetail').textContent}`;
   renderStorageInfo();
+}
+
+// ---------- tabs -------------------------------------------------------------
+
+const TABS = ['logs', 'networth', 'battle'];
+const REFRESH_LABEL = { logs: 'Refresh logs', networth: 'Refresh networth', battle: 'Refresh battle stats' };
+let activeTab = 'logs';
+const networthTab = createNetworthTab({ setStatus: (...a) => setStatus(...a) });
+const battleTab = createBattleTab({ setStatus: (...a) => setStatus(...a) });
+const tabModules = { networth: networthTab, battle: battleTab };
+
+function tabFromHash() {
+  const t = location.hash.replace('#', '');
+  return TABS.includes(t) ? t : 'logs';
+}
+
+async function showTab(tab, updateHash = true) {
+  activeTab = tab;
+  for (const t of TABS) {
+    $(`tab-${t}`).hidden = t !== tab;
+    $(`tabbtn-${t}`).setAttribute('aria-selected', String(t === tab));
+  }
+  $('syncBtn').textContent = REFRESH_LABEL[tab];
+  if (updateHash && location.hash !== `#${tab}`) history.replaceState(null, '', `#${tab}`);
+  if (state.syncing) return;
+  if (tab === 'logs') {
+    await refreshStatus();
+    renderActivity(inRange()); // the chart needs a visible container to size itself
+  } else {
+    await tabModules[tab].render();
+    setStatus(tab === 'networth'
+      ? 'Press "Refresh networth" to load your current networth.'
+      : 'Press "Refresh battle stats" to load your current stats and training data.',
+    tab === 'networth'
+      ? 'Uses 1 request. The first time it also loads a year of weekly history (up to 52 requests, about a minute).'
+      : 'Uses about 5 requests. The first time it also loads a year of weekly history (up to 52 requests, about a minute).');
+  }
+}
+
+/** Run a networth/battle task with the same Stop button, lock and error handling as log downloads. */
+async function runTask(fn) {
+  const key = getKey();
+  if (!key || state.syncing) return;
+  state.syncing = true;
+  state.controller = new AbortController();
+  const signal = state.controller.signal;
+  setBusy(true);
+  let current = '';
+  const status = setStatus;
+  const onWait = ms => { if (ms > 2500) status(current || $('statusMain').textContent, `Waiting ${Math.ceil(ms / 1000)}s so the app stays under the request limit…`); };
+  try {
+    const go = () => fn({ key, signal, onWait });
+    if (navigator.locks?.request) {
+      await navigator.locks.request('torn-sync', { ifAvailable: true }, async lock => {
+        if (!lock) throw new Error('Another tab is already downloading. Use that tab, or close it first.');
+        await go();
+      });
+    } else {
+      await go();
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') setStatus('Stopped. Press Refresh to continue; anything already loaded is saved.');
+    else setStatus(err?.message || String(err), 'Anything already loaded is saved. Fix the problem, then try again.', true);
+  } finally {
+    state.syncing = false;
+    state.controller = null;
+    setBusy(false);
+    if (session && tabModules[activeTab]) tabModules[activeTab].render();
+  }
+}
+
+function setBusy(busy) {
+  $('syncBtn').disabled = busy;
+  $('stopBtn').hidden = !busy;
+  $('clearBtn').disabled = busy;
+  $('importBtn').disabled = busy;
+  $('nwInvBtn').disabled = busy;
+}
+
+function onRefresh() {
+  if (activeTab === 'logs') doSync();
+  else runTask(tabModules[activeTab].refresh);
 }
 
 function showLogin(message = '', isError = false) {
@@ -388,8 +472,8 @@ async function login(evt) {
 async function logout() {
   if (state.syncing) state.controller?.abort();
   const wipe = $('logoutWipe').checked;
-  if (wipe && !confirm(`Delete all of ${session.name}'s downloaded logs from this browser? This can't be undone unless you have a backup file.`)) return;
-  if (wipe) await clearAll();
+  if (wipe && !confirm(`Delete all of ${session.name}'s downloaded logs, networth and battle stat history and training plan from this browser? This can't be undone unless you have a backup file.`)) return;
+  if (wipe) await clearAll(); // logs, history, plans: everything for this account
   closeAccount();
   session = null;
   localStorage.removeItem(SESSION_KEY);
@@ -403,13 +487,14 @@ async function logout() {
 // ---------- backups -------------------------------------------------------
 
 async function downloadBackup() {
-  const { logs, meta } = await exportData();
+  const { logs, meta, snapshots } = await exportData();
   const file = {
     app: 'torn-log-dashboard',
-    version: 1,
+    version: 2,
     player: { id: session.id, name: session.name },
     exportedAt: new Date().toISOString(),
     meta,
+    snapshots,
     logs,
   };
   const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
@@ -421,7 +506,7 @@ async function downloadBackup() {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
-  setStatus(`Backup file saved with ${fmtInt(logs.length)} entries.`, 'Check your Downloads folder.');
+  setStatus(`Backup file saved with ${fmtInt(logs.length)} log entries and ${fmtInt(snapshots.length)} days of networth and battle stat history.`, 'Check your Downloads folder.');
 }
 
 async function restoreBackup(file) {
@@ -431,10 +516,11 @@ async function restoreBackup(file) {
     if (data.player?.id !== session.id) {
       throw new Error(`This backup belongs to ${data.player?.name || 'another player'} [${data.player?.id ?? '?'}], not ${session.name} [${session.id}]. Nothing was imported.`);
     }
-    const added = await importData({ logs: data.logs, meta: data.meta });
+    const added = await importData({ logs: data.logs, meta: data.meta, snapshots: data.snapshots });
     state.logs = []; state.ids.clear(); state.hay.clear();
     addEntries(await allLogs());
     renderAll();
+    if (tabModules[activeTab]) await tabModules[activeTab].render();
     await refreshStatus();
     $('statusMain').textContent = `Restored ${fmtInt(added)} new entries from the backup (${fmtInt(data.logs.length - added)} were already saved). ${$('statusMain').textContent}`;
   } catch (err) {
@@ -449,10 +535,7 @@ async function doSync() {
   if (!key) { showLogin(); return; }
   state.syncing = true;
   state.controller = new AbortController();
-  $('syncBtn').disabled = true;
-  $('stopBtn').hidden = false;
-  $('clearBtn').disabled = true;
-  $('importBtn').disabled = true;
+  setBusy(true);
   let current = 'Starting…';
   try {
     // Make sure the key still belongs to this account before saving anything.
@@ -486,10 +569,7 @@ async function doSync() {
   } finally {
     state.syncing = false;
     state.controller = null;
-    $('syncBtn').disabled = false;
-    $('stopBtn').hidden = true;
-    $('clearBtn').disabled = false;
-    $('importBtn').disabled = false;
+    setBusy(false);
     clearTimeout(renderTimer); renderTimer = null;
     if (session) { renderAll(); renderStorageInfo(); }
   }
@@ -511,7 +591,11 @@ function wire() {
     $('showKeyBtn').textContent = i.type === 'password' ? 'Show' : 'Hide';
   });
   $('logoutBtn').addEventListener('click', logout);
-  $('syncBtn').addEventListener('click', doSync);
+  $('syncBtn').addEventListener('click', onRefresh);
+  document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+  window.addEventListener('hashchange', () => { if (session && tabFromHash() !== activeTab) showTab(tabFromHash(), false); });
+  networthTab.wire(runTask);
+  battleTab.wire();
   $('stopBtn').addEventListener('click', () => state.controller?.abort());
   $('settingsBtn').addEventListener('click', () => openSettings($('settings').hidden));
   $('exportBtn').addEventListener('click', downloadBackup);
@@ -523,8 +607,8 @@ function wire() {
   });
   $('clearBtn').addEventListener('click', async () => {
     if (state.syncing) return;
-    if (!confirm('Delete all downloaded log entries for this account from this browser? You would need to download the full history again (or restore a backup file).')) return;
-    await clearAll();
+    if (!confirm('Delete all downloaded log entries for this account from this browser? You would need to download the full history again (or restore a backup file). Networth and battle stat history and your training plan are kept.')) return;
+    await clearLogs();
     state.logs = []; state.ids.clear(); state.hay.clear();
     renderAll(); refreshStatus(); renderStorageInfo();
   });
@@ -566,7 +650,11 @@ function wire() {
   $('nextPage').addEventListener('click', () => { state.page++; renderTable(inRange()); });
 
   let resizeTimer;
-  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (session) renderActivity(inRange()); }, 150); });
+  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => {
+    if (!session) return;
+    if (activeTab === 'logs') renderActivity(inRange());
+    else tabModules[activeTab].render();
+  }, 150); });
   window.addEventListener('scroll', hideTip, { passive: true });
   // Logged in or out in another tab: follow it.
   window.addEventListener('storage', e => { if (e.key === SESSION_KEY) location.reload(); });
