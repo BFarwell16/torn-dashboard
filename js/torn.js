@@ -142,3 +142,40 @@ export async function valueInventory(key, { signal, onWait, onProgress } = {}) {
   await setCache('inventoryValue', result);
   return result;
 }
+
+// ---------- passive income: stocks, properties, points price ----------------------
+
+/** Stocks you own plus Torn's stock list (prices and dividend descriptions). 2 requests. */
+export async function fetchStocks(key, opts) {
+  const mine = (await tornGet(U('user/stocks'), key, opts))?.stocks || [];
+  const torn = (await tornGet(U('torn/stocks'), key, opts))?.stocks || [];
+  const v = { mine: mine.map(({ transactions, ...s }) => s), torn: torn.map(({ images, ...s }) => s), fetchedAt: Date.now() };
+  await setCache('stocks', v);
+  return v;
+}
+
+/** Properties you own (all pages). Usually 1 request. */
+export async function fetchProperties(key, opts) {
+  const out = [];
+  let url = U('user/properties?filters=ownedByUser&limit=100');
+  const seen = new Set();
+  while (url && !seen.has(url)) {
+    seen.add(url);
+    const b = await tornGet(url, key, opts);
+    out.push(...(b?.properties || []));
+    const next = b?._metadata?.links?.next;
+    url = typeof next === 'string' && next.startsWith(API_ORIGIN) ? next : null;
+  }
+  const v = { properties: out, fetchedAt: Date.now() };
+  await setCache('properties', v);
+  return v;
+}
+
+/** Cheapest price per point on the points market. Cached 1 hour. */
+export function fetchPointPrice(key, opts) {
+  return cached('pointPrice', 3600_000, async () => {
+    const list = (await tornGet(U('market/pointsmarket'), key, opts))?.pointsmarket || [];
+    const costs = list.map(x => Number(x.cost)).filter(c => c > 0);
+    return costs.length ? Math.min(...costs) : null;
+  });
+}

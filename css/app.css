@@ -202,3 +202,10 @@ details summary { cursor: pointer; color: var(--text-secondary); margin: 4px 0; 
 details p { margin: 8px 0; }
 .grid2.wide-right { grid-template-columns: minmax(260px, 1fr) 2fr; }
 @media (max-width: 900px) { .grid2.wide-right { grid-template-columns: 1fr; } }
+
+/* Passive income */
+.tile .unit { font-size: 13px; font-weight: 400; color: var(--text-secondary); }
+table.breakdown tr.subtotal td { border-top: 1px solid var(--border-strong, var(--border)); }
+table.breakdown tr.total td { border-top: 2px solid var(--border-strong, var(--border)); border-bottom: none; }
+table.breakdown td:first-child { white-space: nowrap; }
+#incStocks input[type=number] { width: 120px; text-align: right; }

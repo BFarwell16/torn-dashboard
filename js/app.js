@@ -362,7 +362,7 @@ async function enterApp() {
 const TABS = ['logs', 'networth', 'battle'];
 const REFRESH_LABEL = { logs: 'Refresh logs', networth: 'Refresh networth', battle: 'Refresh battle stats' };
 let activeTab = 'logs';
-const networthTab = createNetworthTab({ setStatus: (...a) => setStatus(...a) });
+const networthTab = createNetworthTab({ setStatus: (...a) => setStatus(...a), getPlayerId: () => session?.id ?? null });
 const battleTab = createBattleTab({ setStatus: (...a) => setStatus(...a) });
 const tabModules = { networth: networthTab, battle: battleTab };
 
