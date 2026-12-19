@@ -2,8 +2,8 @@
 
 import { allSnapshots, allLogs, getCache, getMeta, setMeta } from './db.js';
 import { fetchNetworth, backfillHistory, missingHistoryDates, valueInventory, INVENTORY_CATEGORIES,
-  fetchStocks, fetchProperties, fetchPointPrice, fetchItemCatalog } from './torn.js';
-import { stockDividends, dividendsWithin, propertyIncome, crimeIncome } from './income.js';
+  fetchStocks, fetchProperties, fetchPointPrice, fetchItemCatalog, fetchMoney, fetchBankRates } from './torn.js';
+import { stockDividends, dividendsWithin, propertyIncome, crimeIncome, bankInterest, reinvestIslands } from './income.js';
 import { lineChart, legendHtml, esc, fmtMoneyShort } from './chart.js';
 
 const $ = id => document.getElementById(id);
@@ -58,10 +58,21 @@ function groupItems(nw) {
   });
 }
 
-const DEFAULTS = { window: 90, crimeWindow: 30, dividendValues: {} };
+const DEFAULTS = { window: 90, crimeWindow: 30, dividendValues: {}, reinvest: true, islandCost: 1.7e9 };
+
+// Passive income sources: tile order, colors, and which detail card each one opens.
+const SOURCES = [
+  { key: 'stocks', label: 'Stock dividends', colorVar: '--series-3', card: 'stocks' },
+  { key: 'rent', label: 'Private island rent', colorVar: '--series-4', card: 'rent' },
+  { key: 'crimes', label: 'Crimes', colorVar: '--series-5', card: 'crimes' },
+  { key: 'oc', label: 'Organized crimes', colorVar: '--series-6', card: 'crimes' },
+  { key: 'bank', label: 'Bank interest', colorVar: '--series-7', card: 'bank' },
+];
+const CARDS = ['stocks', 'rent', 'bank', 'crimes'];
 
 export function createNetworthTab({ setStatus, getPlayerId }) {
   let settings = { ...DEFAULTS };
+  let openCard = null; // which passive income detail card is showing
 
   async function render() {
     settings = { ...DEFAULTS, ...(await getMeta('networthSettings', {})) };
@@ -83,24 +94,39 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     const props = (await getCache('properties'))?.v || null;
     const catalog = (await getCache('items'))?.v || {};
     const pointPrice = (await getCache('pointPrice'))?.v || null;
+    const moneyData = (await getCache('money'))?.v || null;
+    const bankRates = (await getCache('bankRates'))?.v || null;
     const logs = await allLogs();
     const dividends = stocks ? stockDividends(stocks.mine, stocks.torn, catalog, pointPrice, settings.dividendValues) : null;
     const properties = props ? propertyIncome(props.properties, getPlayerId?.()) : null;
     const crimes = logs.length ? crimeIncome(logs, catalog, settings.crimeWindow) : null;
+    const bank = moneyData ? bankInterest(moneyData) : null;
+    const has = { stocks: !!dividends, rent: !!properties, crimes: crimes?.crimePerDay != null, oc: crimes?.ocPerDay != null, bank: !!bank };
     const perDay = {
       stocks: dividends ? dividends.reduce((a, r) => a + r.perDay, 0) : 0,
       rent: properties ? properties.reduce((a, p) => a + p.rentPerDay, 0) : 0,
-      crimes: crimes?.perDay || 0,
+      crimes: crimes?.crimePerDay || 0,
+      oc: crimes?.ocPerDay || 0,
+      bank: bank?.perDay || 0,
     };
-    perDay.total = perDay.stocks + perDay.rent + perDay.crimes;
-    /** Income over the next `days`: dividends by payout date, rent and crimes at their daily rate. */
+    perDay.total = SOURCES.reduce((a, s) => a + perDay[s.key], 0);
+    /** Income over the next `days`: dividends by payout date, the rest at their daily rate. */
     const within = days => {
-      const s = dividends ? dividendsWithin(dividends, days) : 0;
-      const r = perDay.rent * days;
-      const c = perDay.crimes * days;
-      return { stocks: s, rent: r, crimes: c, total: s + r + c };
+      const out = { stocks: dividends ? dividendsWithin(dividends, days) : 0 };
+      for (const s of SOURCES) if (s.key !== 'stocks') out[s.key] = perDay[s.key] * days;
+      out.total = SOURCES.reduce((a, s) => a + out[s.key], 0);
+      return out;
     };
-    return { dividends, properties, crimes, perDay, within, loaded: !!(stocks || props || crimes), pointPrice, stocksAt: stocks?.fetchedAt, propsAt: props?.fetchedAt };
+    // Reinvesting: every `islandCost` of passive income buys another island at today's average rent.
+    const rented = (properties || []).filter(p => p.rented && p.isPI);
+    const rentPerIsland = rented.length ? rented.reduce((a, p) => a + p.rentPerDay, 0) / rented.length : 800000;
+    const reinvest = settings.reinvest && perDay.total > 0
+      ? reinvestIslands({ dailyIncome: d => within(d).total - within(d - 1).total, cost: settings.islandCost, rentPerIsland, days: 365 })
+      : null;
+    return {
+      dividends, properties, crimes, bank, bankRates, perDay, within, has, reinvest, rentPerIsland,
+      loaded: Object.values(has).some(Boolean), pointPrice,
+    };
   }
 
   function renderNow(nw, snaps) {
@@ -149,11 +175,15 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
          <span class="hint">straight-line trend through ${inWindow.length} data points from the last ${settings.window} days</span>`;
     // Second projection: today's networth plus passive income only (dividends land on payout days).
     const start = nw ? [nw.timestamp, nw.total] : last;
+    const reinvested = d => income.reinvest?.extra[Math.min(d, 365)] || 0;
+    const islandsBy = d => income.reinvest?.islands[Math.min(d, 365)] || 0;
     const incProj = [];
     if (income.loaded && start) {
       const days = [...new Set([...Array.from({ length: 53 }, (_, i) => i * 7), ...MILESTONES.map(m => m.days)])].sort((a, b) => a - b);
-      for (const d of days) incProj.push([start[0] + d * 86400, start[1] + income.within(d).total]);
+      for (const d of days) incProj.push([start[0] + d * 86400, start[1] + income.within(d).total + reinvested(d)]);
     }
+    // The trend line also gets rent from islands bought with passive income (the trend can't know about those).
+    if (proj.length) proj = proj.map(([t, v], i) => [t, v + (i ? reinvested(MILESTONES[i - 1].days) : 0)]);
     $('nwLegend').innerHTML = legendHtml([
       { name: proj.length ? 'Networth, then trend projection' : 'Networth', colorVar: '--series-1' },
       ...(incProj.length ? [{ name: 'Networth plus passive income only', colorVar: '--series-2', dashed: true }] : []),
@@ -175,17 +205,23 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     const cols = MILESTONES.map(m => ({ ...m, inc: income.within(m.days), trend: slope != null ? slope * m.days : null }));
     const cell = v => `<td class="num${v == null ? '' : v >= 0 ? ' up' : ' down'}">${v == null ? '–' : signedMoney(v)}</td>`;
     const row = (label, f, cls = '') => `<tr class="${cls}"><td>${label}</td>${cols.map(c => cell(f(c))).join('')}</tr>`;
-    const rows = [
-      row('<i class="dot" style="background:var(--series-3)"></i>Stock dividends', c => income.dividends ? c.inc.stocks : null),
-      row('<i class="dot" style="background:var(--series-4)"></i>Private island rent', c => income.properties ? c.inc.rent : null),
-      row('<i class="dot" style="background:var(--series-5)"></i>Crimes', c => income.crimes?.perDay != null ? c.inc.crimes : null),
-      row('<strong>Passive income</strong>', c => income.loaded ? c.inc.total : null, 'subtotal'),
-    ];
+    const dot = v => `<i class="dot" style="background:var(${v})"></i>`;
+    const rows = SOURCES.map(s => row(dot(s.colorVar) + s.label, c => (income.has[s.key] ? c.inc[s.key] : null)));
+    rows.push(row('<strong>Passive income</strong>', c => (income.loaded ? c.inc.total : null), 'subtotal'));
     if (slope != null) {
       rows.push(row('Everything else (spending, trading, price changes)', c => (income.loaded ? c.trend - c.inc.total : null)));
       rows.push(row('<strong>Trend: total change</strong>', c => c.trend, 'subtotal'));
     }
-    const projected = c => base[1] + (c.trend ?? c.inc.total);
+    if (income.reinvest) {
+      rows.push(`<tr><td>${dot('--series-4')}Rent from reinvested islands</td>${cols.map(c => {
+        const n = islandsBy(c.days);
+        return `<td class="num${n ? ' up' : ''}">${n ? signedMoney(reinvested(c.days)) : '+$0'}<br><span class="hint">${n} new island${n === 1 ? '' : 's'}</span></td>`;
+      }).join('')}</tr>`);
+    }
+    const projected = c => base[1] + (c.trend ?? c.inc.total) + reinvested(c.days);
+    const reinvestNote = income.reinvest
+      ? `Reinvesting: every ${fmtMoneyShort(settings.islandCost)} of passive income buys another private island, which then earns ${fmtMoneyShort(income.rentPerIsland)} a day (your current average rent) and adds to the pile. The island's cost turns cash into property, so only its rent changes networth.`
+      : 'Reinvesting into new islands is switched off.';
     $('nwProjection').innerHTML = `
       <div class="scroll-x"><table class="breakdown"><thead><tr><th>Where the change comes from</th>
         ${cols.map(c => `<th class="num">${c.label}<br><span class="hint">${esc(new Date((base[0] + c.days * 86400) * 1000).toLocaleDateString())}</span></th>`).join('')}</tr></thead>
@@ -193,24 +229,54 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
         <tr class="total"><td><strong>Projected networth</strong>${slope == null ? ' <span class="hint">(passive income only)</span>' : ''}</td>
           ${cols.map(c => `<td class="num"><strong>${fmtMoneyShort(projected(c))}</strong></td>`).join('')}</tr>
       </tbody></table></div>
+      <div class="form-row">
+        <label><input type="checkbox" id="nwReinvest" ${settings.reinvest ? 'checked' : ''}> Reinvest passive income into a new private island every</label>
+        <input type="number" id="nwIslandCost" min="100000000" step="50000000" value="${settings.islandCost}" aria-label="Private island cost"> <span class="hint">(${fmtMoneyShort(settings.islandCost)})</span>
+      </div>
       <p class="hint">The trend assumes your networth keeps changing at its average rate over the chosen window; big one-off purchases or sales move it a lot.
-      Passive income counts dividends on the days they pay out, rent at today's daily rates as if every lease renews, and crimes at your rate from the last ${settings.crimeWindow} days.
-      "Everything else" is the trend minus passive income.</p>`;
+      Passive income counts dividends on the days they pay out, rent and bank interest at today's daily rates as if leases and the investment renew, and crimes at your rate from the last ${settings.crimeWindow} days.
+      "Everything else" is the trend minus passive income. ${reinvestNote}</p>`;
   }
 
   function renderIncome(inc) {
     const p = inc.perDay;
-    const tile = (label, colorVar, perDay, note) => `<div class="tile"><div class="k">${colorVar ? `<i class="dot" style="background:var(${colorVar})"></i>` : ''}${label}</div>
-      <div class="v">${perDay == null ? '–' : fmtMoneyShort(perDay)}<span class="unit"> / day</span></div><div class="s">${note}</div></div>`;
-    $('incTiles').innerHTML = !inc.loaded
-      ? '<div class="empty">Press Refresh networth to load your stocks and properties.</div>'
-      : tile('Stock dividends', '--series-3', inc.dividends ? p.stocks : null, inc.dividends ? `${fmtMoneyShort(p.stocks * 30)} / 30 days` : 'not loaded') +
-        tile('Private island rent', '--series-4', inc.properties ? p.rent : null, inc.properties ? `${fmtMoneyShort(p.rent * 30)} / 30 days` : 'not loaded') +
-        tile('Crimes', '--series-5', inc.crimes?.perDay ?? null, inc.crimes?.perDay != null ? `${fmtMoneyShort(p.crimes * 30)} / 30 days` : 'needs logs from the Logs tab') +
-        tile('Total passive income', null, p.total, `${fmtMoneyShort(p.total * 365)} / year`);
+    const missing = { crimes: 'needs logs from the Logs tab', oc: 'needs logs from the Logs tab' };
+    const tiles = SOURCES.map(s => {
+      const has = inc.has[s.key];
+      const on = openCard === s.card;
+      return `<button type="button" class="tile clickable${on ? ' on' : ''}" data-card="${s.card}" aria-expanded="${on}" aria-controls="incCard-${s.card}">
+        <div class="k"><i class="dot" style="background:var(${s.colorVar})"></i>${s.label}</div>
+        <div class="v">${has ? fmtMoneyShort(p[s.key]) : '–'}<span class="unit"> / day</span></div>
+        <div class="s">${has ? `${fmtMoneyShort(p[s.key] * 30)} / 30 days` : missing[s.key] || 'press Refresh networth'} <span class="more">${on ? 'Hide' : 'Details'}</span></div></button>`;
+    });
+    tiles.push(`<div class="tile total"><div class="k">Total passive income</div>
+      <div class="v">${fmtMoneyShort(p.total)}<span class="unit"> / day</span></div><div class="s">${fmtMoneyShort(p.total * 30)} / 30 days · ${fmtMoneyShort(p.total * 365)} / year</div></div>`);
+    $('incTiles').innerHTML = inc.loaded ? tiles.join('') : '<div class="empty">Press Refresh networth to load your stocks, properties and bank.</div>';
+    for (const c of CARDS) $(`incCard-${c}`).hidden = openCard !== c;
     renderStocks(inc);
     renderProps(inc);
+    renderBank(inc);
     renderCrimes(inc);
+  }
+
+  function renderBank(inc) {
+    const b = inc.bank;
+    if (!b) { $('incBank').innerHTML = '<div class="empty">Not loaded yet. Press Refresh networth.</div>'; return; }
+    const rates = (inc.bankRates || []).map(r => `${r.days} days: ${r.rate}%`).join(' · ');
+    if (!b.invested) {
+      $('incBank').innerHTML = `<div class="empty">You have no city bank investment right now, so no bank interest is counted.</div>
+        ${rates ? `<p class="hint">Torn's current base rates: ${esc(rates)}.</p>` : ''}`;
+      return;
+    }
+    $('incBank').innerHTML = `
+      <div class="tiles">
+        <div class="tile"><div class="k">Invested</div><div class="v">${fmtMoneyShort(b.principal)}</div><div class="s">${money(b.principal)}</div></div>
+        <div class="tile"><div class="k">Profit at the end</div><div class="v">${fmtMoneyShort(b.profit)}</div><div class="s">${money(b.amount)} paid back in total</div></div>
+        <div class="tile"><div class="k">Term</div><div class="v">${b.term} days</div><div class="s">ends ${esc(new Date(b.until * 1000).toLocaleString())} (${Math.ceil(b.daysLeft)} days left)</div></div>
+        <div class="tile"><div class="k">Your rate</div><div class="v">${b.effectiveRate != null ? `${b.effectiveRate.toFixed(1)}%` : '–'}</div><div class="s">a year with your bonuses (base ${b.baseRate}%)</div></div>
+      </div>
+      <p class="hint">Interest per day = profit ÷ term = ${money(b.perDay)}. The projection assumes you invest the same amount again at the same rate when it ends.
+        ${rates ? `Torn's current base rates: ${esc(rates)}.` : ''}</p>`;
   }
 
   function renderStocks(inc) {
@@ -235,7 +301,7 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
         <td class="num">${r.frequency} days</td>
         <td class="num">${r.available ? '<strong>Ready now</strong>' : r.nextInDays === 0 ? 'today' : `in ${r.nextInDays} d`}</td>
         <td class="num">${editable(r)
-          ? `<input type="number" min="0" step="1000" data-div="${esc(r.acronym)}" value="${r.overridden ? r.perBlock : ''}" placeholder="${Math.round(r.perBlock)}" aria-label="Value per block for ${esc(r.acronym)}">`
+          ? `<input type="number" min="0" step="1000" data-div="${esc(r.acronym)}" value="${r.userSet ? r.perBlock : ''}" placeholder="${Math.round(r.perBlock)}" aria-label="Value per block for ${esc(r.acronym)}">`
           : money(r.perBlock)}</td>
         <td class="num">${money(r.perPayout)}</td>
         <td class="num">${money(r.perDay)}</td>
@@ -286,13 +352,17 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     if (!c) { $('incCrimes').innerHTML = '<div class="empty">No logs saved yet. Download your logs on the Logs tab; crime income is worked out from them.</div>'; return; }
     const short = c.span < settings.crimeWindow - 0.5;
     $('incCrimes').innerHTML = `
+      <h3><i class="dot" style="background:var(--series-5)"></i>Crimes: ${c.crimePerDay == null ? '–' : fmtMoneyShort(c.crimePerDay)} / day</h3>
       <div class="tiles">
-        <div class="tile"><div class="k">Net crime income</div><div class="v">${c.perDay == null ? '–' : fmtMoneyShort(c.perDay)}<span class="unit"> / day</span></div>
-          <div class="s">${money(c.net)} over ${c.span.toFixed(1)} days</div></div>
         <div class="tile"><div class="k">Cash from crimes</div><div class="v">${fmtMoneyShort(c.money)}</div><div class="s">${c.crimes.toLocaleString()} successful crimes</div></div>
         <div class="tile"><div class="k">Items from crimes</div><div class="v">${fmtMoneyShort(c.items)}</div><div class="s">at max(sell, market)</div></div>
-        <div class="tile"><div class="k">Organized crime payouts</div><div class="v">${fmtMoneyShort(c.oc)}</div><div class="s">${c.ocCount} payout${c.ocCount === 1 ? '' : 's'}</div></div>
         <div class="tile"><div class="k">Items used up</div><div class="v">−${fmtMoneyShort(c.used)}</div><div class="s">items spent on crimes</div></div>
+        <div class="tile"><div class="k">Net from crimes</div><div class="v">${fmtMoneyShort(c.crimeNet)}</div><div class="s">over ${c.span.toFixed(1)} days</div></div>
+      </div>
+      <h3><i class="dot" style="background:var(--series-6)"></i>Organized crimes: ${c.ocPerDay == null ? '–' : fmtMoneyShort(c.ocPerDay)} / day</h3>
+      <div class="tiles">
+        <div class="tile"><div class="k">Payouts received</div><div class="v">${fmtMoneyShort(c.oc)}</div><div class="s">${c.ocCount} payout${c.ocCount === 1 ? '' : 's'} over ${c.span.toFixed(1)} days</div></div>
+        <div class="tile"><div class="k">Average payout</div><div class="v">${c.ocCount ? fmtMoneyShort(c.oc / c.ocCount) : '–'}</div><div class="s">paid into your faction balance</div></div>
       </div>
       <p class="hint">From your saved logs since ${esc(new Date(c.from * 1000).toLocaleDateString())}.${short ? ` Your saved logs only cover ${c.span.toFixed(1)} of the ${settings.crimeWindow} days; finish downloading on the Logs tab for a fuller picture.` : ''}
         Press Refresh logs on the Logs tab to include your latest crimes.</p>`;
@@ -333,11 +403,13 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     setStatus('Loading your networth…');
     await fetchNetworth(key, { signal, onWait });
     await render();
-    setStatus('Loading your stocks and properties…', 'About 5 requests: stocks you own, the stock list, your properties, the points price and the item list (the last two are cached).');
+    setStatus('Loading your stocks, properties and bank…', 'About 7 requests: your stocks, the stock list, your properties, your money and bank investment, plus the points price, item list and bank rates (cached).');
     await fetchStocks(key, { signal, onWait });
     await fetchProperties(key, { signal, onWait });
     await fetchPointPrice(key, { signal, onWait });
     await fetchItemCatalog(key, { signal, onWait });
+    await fetchMoney(key, { signal, onWait });
+    await fetchBankRates(key, { signal, onWait });
     await render();
     await loadHistory({ key, signal, onWait });
     await render();
@@ -374,6 +446,21 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
       await setMeta('networthSettings', settings);
       render();
     }));
+    // Passive income boxes open and close their detail card (one at a time).
+    $('incTiles').addEventListener('click', e => {
+      const card = e.target.closest('[data-card]')?.dataset.card;
+      if (!card) return;
+      openCard = openCard === card ? null : card;
+      render().then(() => { if (openCard) $(`incCard-${openCard}`).scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+    });
+    // Island reinvestment assumption.
+    $('nwProjection').addEventListener('change', async e => {
+      if (e.target.id === 'nwReinvest') settings.reinvest = e.target.checked;
+      else if (e.target.id === 'nwIslandCost') settings.islandCost = Math.max(1e8, Number(e.target.value) || DEFAULTS.islandCost);
+      else return;
+      await setMeta('networthSettings', settings);
+      render();
+    });
     // Value per block for dividends the app can't price (or to replace its estimate).
     $('incStocks').addEventListener('change', async e => {
       const acr = e.target.dataset?.div;

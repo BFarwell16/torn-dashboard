@@ -6,6 +6,9 @@ const DAY = 86400;
 // Torn's clothing cache dividend (TCC) pays one of these at random.
 const CLOTHING_CACHES = ['Gentleman Cache', 'Elegant Cache', 'Naughty Cache', 'Elderly Cache', 'Denim Cache', 'Wannabe Cache', 'Cutesy Cache'];
 
+// Average value per block for dividends with no market price (from the player; can be changed in the table).
+export const DEFAULT_DIVIDEND_VALUES = { HRG: 45456058 };
+
 const unitValue = it => Math.max(Number(it?.sell) || 0, Number(it?.market) || 0);
 
 function findItem(catalog, name) {
@@ -60,7 +63,8 @@ export function payoutDays({ frequency, progress, available, passive }, days) {
  * One row per stock you own: dividend per payout, per day, next payout, yield.
  * overrides: { [acronym]: value per payout } for payouts the app cannot price.
  */
-export function stockDividends(userStocks, tornStocks, catalog, pointPrice, overrides = {}) {
+export function stockDividends(userStocks, tornStocks, catalog, pointPrice, userValues = {}) {
+  const overrides = { ...DEFAULT_DIVIDEND_VALUES, ...userValues };
   const info = new Map((tornStocks || []).map(s => [s.id, s]));
   const rows = [];
   for (const us of userStocks || []) {
@@ -83,7 +87,8 @@ export function stockDividends(userStocks, tornStocks, catalog, pointPrice, over
     rows.push({
       id: us.id, acronym: ts.acronym, name: ts.name, shares: us.shares, price, holding, requirement: req,
       increments, frequency, progress: b.progress ?? 0, available: !!b.available, passive: div.kind === 'passive',
-      kind: div.kind, label: div.label, basis: overridden ? 'Your value' : div.basis, overridden,
+      kind: div.kind, label: div.label, overridden, userSet: userValues[ts.acronym] != null,
+      basis: userValues[ts.acronym] != null ? 'Your value' : overridden ? 'Average value over time' : div.basis,
       perBlock, perPayout, perDay, yieldYear: holding ? (perDay * 365) / holding : 0,
       nextInDays: counted ? payoutDays({ frequency, progress: b.progress, available: b.available }, frequency)[0] ?? null : null,
       nextBlockShares: nextShares, nextBlockCost: nextShares != null ? nextShares * price : null,
@@ -153,7 +158,55 @@ export function crimeIncome(logs, catalog, days, nowSec = Date.now() / 1000) {
       r.ocCount++;
     }
   }
-  r.net = r.money + r.items + r.oc - r.used;
+  r.crimeNet = r.money + r.items - r.used;
+  r.net = r.crimeNet + r.oc;
   r.perDay = span >= 1 ? r.net / span : null;
+  r.crimePerDay = span >= 1 ? r.crimeNet / span : null;
+  r.ocPerDay = span >= 1 ? r.oc / span : null;
   return r;
+}
+
+// ---------- bank interest ------------------------------------------------------------
+
+/**
+ * City bank investment from /user/money. `profit` already includes every bonus
+ * (merits, stocks), so profit ÷ term is the real daily interest. Assumes you
+ * reinvest the same amount at the same rate when it ends.
+ */
+export function bankInterest(money, nowSec = Date.now() / 1000) {
+  const cb = money?.city_bank;
+  if (!cb || typeof cb !== 'object' || !cb.amount) return { invested: false, perDay: 0, cayman: Number(money?.cayman_bank) || 0 };
+  const principal = cb.amount - (cb.profit || 0);
+  const perDay = cb.duration ? (cb.profit || 0) / cb.duration : 0;
+  return {
+    invested: true, amount: cb.amount, principal, profit: cb.profit || 0, term: cb.duration, baseRate: cb.interest_rate,
+    effectiveRate: principal && cb.duration ? ((cb.profit || 0) / principal) * (365 / cb.duration) * 100 : null,
+    investedAt: cb.invested_at, until: cb.until, daysLeft: cb.until ? Math.max(0, (cb.until - nowSec) / DAY) : null,
+    perDay, cayman: Number(money?.cayman_bank) || 0,
+  };
+}
+
+// ---------- reinvesting into private islands -------------------------------------------
+
+/**
+ * Day by day for `days`: passive income piles up, and every `cost` of it buys
+ * another private island that then earns `rentPerIsland` a day.
+ * dailyIncome(d) = passive income earned on day d (without new islands).
+ * Returns cumulative extra rent and islands bought, per day.
+ */
+export function reinvestIslands({ dailyIncome, cost, rentPerIsland, days = 365 }) {
+  const extra = [0];
+  const islands = [0];
+  let cash = 0;
+  let n = 0;
+  let rent = 0;
+  for (let d = 1; d <= days; d++) {
+    const newRent = n * rentPerIsland;
+    rent += newRent;
+    cash += dailyIncome(d) + newRent;
+    while (cost > 0 && cash >= cost) { cash -= cost; n++; }
+    extra.push(rent);
+    islands.push(n);
+  }
+  return { extra, islands };
 }

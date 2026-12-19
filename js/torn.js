@@ -179,3 +179,15 @@ export function fetchPointPrice(key, opts) {
     return costs.length ? Math.min(...costs) : null;
   });
 }
+
+/** Your money, including the city bank investment and its profit. 1 request. */
+export async function fetchMoney(key, opts) {
+  const m = (await tornGet(U('user/money'), key, opts))?.money || null;
+  await setCache('money', m);
+  return m;
+}
+
+/** Torn's current city bank rates by term. Cached 6 hours. */
+export function fetchBankRates(key, opts) {
+  return cached('bankRates', 6 * 3600_000, async () => (await tornGet(U('torn/bank'), key, opts))?.bank || []);
+}

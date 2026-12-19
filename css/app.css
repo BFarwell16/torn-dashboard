@@ -209,3 +209,9 @@ table.breakdown tr.subtotal td { border-top: 1px solid var(--border-strong, var(
 table.breakdown tr.total td { border-top: 2px solid var(--border-strong, var(--border)); border-bottom: none; }
 table.breakdown td:first-child { white-space: nowrap; }
 #incStocks input[type=number] { width: 120px; text-align: right; }
+button.tile.clickable { text-align: left; font: inherit; color: inherit; cursor: pointer; width: 100%; }
+button.tile.clickable:hover { border-color: var(--text-secondary); }
+button.tile.clickable.on { border-color: var(--text-primary); }
+.tile .more { float: right; color: var(--accent, var(--text-secondary)); text-decoration: underline; }
+.form-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.form-row input[type=number] { width: 160px; }
