@@ -9,6 +9,8 @@ import { slopePerDay, MILESTONES } from './networth.js';
 
 const $ = id => document.getElementById(id);
 const full = n => (n == null || !Number.isFinite(n) ? '–' : Math.round(n).toLocaleString());
+// Faction Steadfast % assumed for every month: you always train the stat with the best Steadfast.
+const DEFAULT_STEADFAST = 16;
 const COLOR = { strength: '--series-1', defense: '--series-2', speed: '--series-3', dexterity: '--series-4', total: '--series-7' };
 
 export function createBattleTab({ setStatus }) {
@@ -23,9 +25,15 @@ export function createBattleTab({ setStatus }) {
       happy: saved.happy ?? null,                // null = use max happy
       useCalibration: saved.useCalibration ?? true,
       months: { ...(saved.months || {}) },
+      steadfastVersion: saved.steadfastVersion ?? 0,
     };
+    // Plans saved before this used the faction's current Steadfast per stat; move them to the flat default once.
+    if (plan.steadfastVersion < 1) {
+      for (const k of Object.keys(plan.months)) plan.months[k] = { ...plan.months[k], steadfast: DEFAULT_STEADFAST };
+      plan.steadfastVersion = 1;
+    }
     for (const m of planMonths()) {
-      plan.months[m.key] ??= { stat: lastStat, steadfast: perkInfo.steadfast[lastStat] || 0, gymId: 'auto', energy: null };
+      plan.months[m.key] ??= { stat: lastStat, steadfast: DEFAULT_STEADFAST, gymId: 'auto', energy: null };
     }
     return plan;
   }
@@ -117,7 +125,7 @@ export function createBattleTab({ setStatus }) {
       </div>
       <details><summary>Gyms and perks used</summary>
         <p>Current gym: <b>${esc(curGym?.name || '?')}</b>. Each month uses the best gym you have unlocked for that stat, unless you pick another.</p>
-        <p>Faction Steadfast right now: ${steadfast}. You set Steadfast for each month in the plan.</p>
+        <p>Faction Steadfast right now: ${steadfast}. The plan uses ${DEFAULT_STEADFAST}% each month unless you change a month.</p>
         <p>Other gym perks, applied every month:<br>${lasting}</p>${books}
         <p class="hint">Model: Vladar's training formula (stat capped at 50M inside the formula, so once a stat is above 50M a higher stat no longer raises gains per train). Perks multiply together. Leftover energy rolls over to the next day.</p>
       </details>`;
@@ -146,7 +154,7 @@ export function createBattleTab({ setStatus }) {
           <td>${i < months.length - 1 ? '<button type="button" class="link" data-copy>Copy to later months</button>' : ''}</td>
         </tr>`;
       }).join('')}</tbody></table>
-      <p class="hint">Changing a month's stat sets its Steadfast to your faction's current value for that stat; edit it if the faction will change it. Leave Energy/day blank to use the default above.</p>`;
+      <p class="hint">Steadfast is ${DEFAULT_STEADFAST}% for every month by default, since you always train the stat with the best Steadfast; edit a month if that changes. Leave Energy/day blank to use the default above.</p>`;
   }
 
   function atDay(d) {
@@ -221,7 +229,7 @@ export function createBattleTab({ setStatus }) {
       else if (t.dataset.f) {
         const row = model.plan.months[t.closest('tr').dataset.month];
         const f = t.dataset.f;
-        if (f === 'stat') { row.stat = t.value; row.steadfast = model.perkInfo.steadfast[t.value] || 0; row.gymId = 'auto'; }
+        if (f === 'stat') { row.stat = t.value; row.gymId = 'auto'; } // Steadfast stays as set
         else if (f === 'steadfast') row.steadfast = Math.max(0, Math.min(100, Number(t.value) || 0));
         else if (f === 'gymId') row.gymId = t.value === 'auto' ? 'auto' : Number(t.value);
         else if (f === 'energy') row.energy = t.value === '' ? null : Math.max(0, Number(t.value));
