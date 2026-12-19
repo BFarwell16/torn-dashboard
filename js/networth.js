@@ -1,9 +1,10 @@
 // Networth tab: current breakdown, trend + $/day projection, inventory valuation.
 
-import { allSnapshots, allLogs, getCache, getMeta, setMeta } from './db.js';
+import { allSnapshots, allLogs, countLogs, getCache, getMeta, setMeta } from './db.js';
 import { fetchNetworth, backfillHistory, missingHistoryDates, valueInventory, INVENTORY_CATEGORIES,
   fetchStocks, fetchProperties, fetchPointPrice, fetchItemCatalog, fetchMoney, fetchBankRates } from './torn.js';
 import { stockDividends, dividendsWithin, propertyIncome, crimeIncome, bankInterest, reinvestIslands } from './income.js';
+import { planRequests, plannedStep } from './api.js';
 import { lineChart, legendHtml, esc, fmtMoneyShort } from './chart.js';
 
 const $ = id => document.getElementById(id);
@@ -88,6 +89,17 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     document.querySelectorAll('#incCrimeWindow button').forEach(b => b.classList.toggle('on', Number(b.dataset.days) === settings.crimeWindow));
   }
 
+  // Crime totals scan every saved log (can be 100k+), so keep the result until the logs, window or prices change.
+  let crimeMemo = null;
+  async function crimeTotals(catalog) {
+    const count = await countLogs();
+    if (!count) return null;
+    const hour = Math.floor(Date.now() / 3600_000);
+    const key = `${count}|${settings.crimeWindow}|${Object.keys(catalog).length}|${hour}`;
+    if (crimeMemo?.key !== key) crimeMemo = { key, value: crimeIncome(await allLogs(), catalog, settings.crimeWindow) };
+    return crimeMemo.value;
+  }
+
   /** Everything the passive income sections and the projection breakdown need. */
   async function computeIncome() {
     const stocks = (await getCache('stocks'))?.v || null;
@@ -96,10 +108,9 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     const pointPrice = (await getCache('pointPrice'))?.v || null;
     const moneyData = (await getCache('money'))?.v || null;
     const bankRates = (await getCache('bankRates'))?.v || null;
-    const logs = await allLogs();
     const dividends = stocks ? stockDividends(stocks.mine, stocks.torn, catalog, pointPrice, settings.dividendValues) : null;
     const properties = props ? propertyIncome(props.properties, getPlayerId?.()) : null;
-    const crimes = logs.length ? crimeIncome(logs, catalog, settings.crimeWindow) : null;
+    const crimes = await crimeTotals(catalog);
     const bank = moneyData ? bankInterest(moneyData) : null;
     const has = { stocks: !!dividends, rent: !!properties, crimes: crimes?.crimePerDay != null, oc: crimes?.ocPerDay != null, bank: !!bank };
     const perDay = {
@@ -400,16 +411,19 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
 
   /** Refresh: current networth (1 request) + any missing weekly history (first time: up to 52). */
   async function refresh({ key, signal, onWait }) {
-    setStatus('Loading your networth…');
-    await fetchNetworth(key, { signal, onWait });
-    await render();
-    setStatus('Loading your stocks, properties and bank…', 'About 7 requests: your stocks, the stock list, your properties, your money and bank investment, plus the points price, item list and bank rates (cached).');
-    await fetchStocks(key, { signal, onWait });
-    await fetchProperties(key, { signal, onWait });
-    await fetchPointPrice(key, { signal, onWait });
-    await fetchItemCatalog(key, { signal, onWait });
-    await fetchMoney(key, { signal, onWait });
-    await fetchBankRates(key, { signal, onWait });
+    const o = { signal, onWait };
+    const missing = (await missingHistoryDates()).length;
+    // networth, stocks ×2, properties, points price, item list, money, bank rates (+ any missing weekly history)
+    planRequests(8 + missing);
+    setStatus('Loading your networth…', missing ? 'The first time this also loads a year of weekly history, one request per week.' : '');
+    await fetchNetworth(key, o);
+    setStatus('Loading your stocks, properties and bank…', 'Requests are spaced out to stay under the limit.');
+    await fetchStocks(key, o);
+    await fetchProperties(key, o);
+    await plannedStep(1, () => fetchPointPrice(key, o));
+    await plannedStep(1, () => fetchItemCatalog(key, o));
+    await fetchMoney(key, o);
+    await plannedStep(1, () => fetchBankRates(key, o));
     await render();
     await loadHistory({ key, signal, onWait });
     await render();
@@ -426,6 +440,7 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
   }
 
   async function runInventory({ key, signal, onWait }) {
+    planRequests(1 + INVENTORY_CATEGORIES.length); // item list + one per category (extra pages get added as found)
     await valueInventory(key, {
       signal, onWait,
       onProgress: (i, n, cat) => setStatus(`Valuing inventory: ${cat || 'done'} (${i} of ${n} categories)…`, 'One request per category, under 50 a minute.'),

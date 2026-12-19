@@ -25,6 +25,38 @@ export class TornError extends Error {
   }
 }
 
+// ---------- request progress -------------------------------------------------------
+// A task says how many requests it expects; every request sent counts toward it.
+// The status card shows this as a progress bar.
+
+const progress = { planned: 0, sent: 0, listener: null };
+
+/** Start counting requests for a new task. */
+export function planRequests(n) { progress.planned = n; progress.sent = 0; progress.listener?.(progress); }
+/** The task found it needs more requests than it first planned (or fewer, with a negative n). */
+export function addPlannedRequests(n) { progress.planned = Math.max(progress.sent, progress.planned + n); progress.listener?.(progress); }
+/** Stop showing progress. */
+export function endRequests() { progress.planned = 0; progress.sent = 0; progress.listener?.(progress); }
+export function onRequestProgress(fn) { progress.listener = fn; }
+/**
+ * Run a step planned as `planned` requests; if some were answered from the app's
+ * cache instead, take them off the plan so the bar stays honest.
+ */
+export async function plannedStep(planned, fn) {
+  const before = progress.sent;
+  const out = await fn();
+  const used = progress.sent - before;
+  if (used < planned) addPlannedRequests(used - planned);
+  return out;
+}
+
+function countRequest() {
+  if (!progress.planned) return;
+  progress.sent++;
+  if (progress.sent > progress.planned) progress.planned = progress.sent;
+  progress.listener?.(progress);
+}
+
 /**
  * GET a Torn API URL. Every request in the app goes through here, and every
  * call here goes through the rate limiter first.
@@ -34,6 +66,7 @@ export async function tornGet(url, key, { signal, onWait } = {}) {
   if (!url.startsWith(API_ORIGIN)) throw new Error(`Refusing non-Torn URL: ${url}`);
 
   await acquireSlot(signal, onWait);
+  countRequest();
 
   const res = await fetch(url, {
     headers: { Authorization: `ApiKey ${key}` },

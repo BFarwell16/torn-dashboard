@@ -93,6 +93,15 @@ export async function allLogs() {
   return req.result;
 }
 
+/** How many logs are saved (cheap: doesn't read them). */
+export async function countLogs() {
+  const db = await open();
+  const tx = db.transaction('logs');
+  const req = tx.objectStore('logs').count();
+  await done(tx);
+  return req.result;
+}
+
 async function allMeta(db) {
   const tx = db.transaction('meta');
   const req = tx.objectStore('meta').getAll();

@@ -141,7 +141,9 @@ const isOcPayout = e => e.details?.category === 'Faction' && e.data?.scenario !=
  * The window shrinks to the logs you actually have, so a partial download still gives a fair rate.
  */
 export function crimeIncome(logs, catalog, days, nowSec = Date.now() / 1000) {
-  const oldestStored = logs.length ? Math.min(...logs.map(e => e.timestamp)) : null;
+  // A loop, not Math.min(...logs): spreading 100k+ logs overflows the call stack.
+  let oldestStored = null;
+  for (const e of logs) if (oldestStored == null || e.timestamp < oldestStored) oldestStored = e.timestamp;
   const from = Math.max(nowSec - days * DAY, oldestStored ?? nowSec);
   const span = Math.max(0, (nowSec - from) / DAY);
   const r = { money: 0, items: 0, oc: 0, used: 0, crimes: 0, ocCount: 0, from, span, days };

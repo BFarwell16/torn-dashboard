@@ -62,7 +62,7 @@ export function stackedBars(container, buckets, series) {
   const m = { t: 10, r: 8, b: 26, l: 44 };
   const iw = W - m.l - m.r;
   const ih = H - m.t - m.b;
-  const { step, max } = niceAxis(Math.max(...buckets.map(b => b.total)));
+  const { step, max } = niceAxis(maxOf(buckets.map(b => b.total)));
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Log entries over time, stacked by category' }, container);
 
   const grid = el('g', { class: 'grid' }, svg);
@@ -164,9 +164,9 @@ export function lineChart(container, opts) {
   const ih = H - m.t - m.b;
   const xs = series.flatMap(s => s.points.map(p => p[0]));
   const ys = series.flatMap(s => s.points.map(p => p[1]));
-  const x0 = Math.min(...xs);
-  const x1 = Math.max(...xs) > x0 ? Math.max(...xs) : x0 + 86400;
-  const { lo, hi, ticks } = niceTicks(Math.min(...ys), Math.max(...ys));
+  const x0 = minOf(xs);
+  const x1 = maxOf(xs) > x0 ? maxOf(xs) : x0 + 86400;
+  const { lo, hi, ticks } = niceTicks(minOf(ys), maxOf(ys));
   const X = t => m.l + ((t - x0) / (x1 - x0)) * iw;
   const Y = v => m.t + ih - ((v - lo) / (hi - lo)) * ih;
 
@@ -220,8 +220,8 @@ export function lineChart(container, opts) {
       // Only show a series near where it has data.
       const tol = (x1 - x0) / 40;
       const pts = s.points;
-      const minX = Math.min(...pts.map(p => p[0])) - tol;
-      const maxX = Math.max(...pts.map(p => p[0])) + tol;
+      const minX = minOf(pts.map(p => p[0])) - tol;
+      const maxX = maxOf(pts.map(p => p[0])) + tol;
       if (!best || t < minX || t > maxX) { markers[i].setAttribute('visibility', 'hidden'); return; }
       markers[i].setAttribute('cx', X(best[0]));
       markers[i].setAttribute('cy', Y(best[1]));
@@ -247,3 +247,7 @@ export function legendHtml(items) {
   return items.map(it => `<span><i style="background:var(${it.colorVar})"></i>${esc(it.name)}</span>`).join('') +
     (items.some(it => it.dashed) ? '<span><i class="dash"></i>projected</span>' : '');
 }
+
+/** Smallest / largest number in an array of any size (Math.min(...arr) overflows the stack on huge arrays). */
+export function minOf(arr) { let m = Infinity; for (const v of arr) if (v < m) m = v; return m; }
+export function maxOf(arr) { let m = -Infinity; for (const v of arr) if (v > m) m = v; return m; }

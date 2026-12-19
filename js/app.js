@@ -3,7 +3,7 @@ import { allLogs, clearAll, clearLogs, useAccount, closeAccount, migrateLegacy, 
 import { createNetworthTab } from './networth.js';
 import { createBattleTab } from './battlestats.js';
 import { runSync, getSyncState } from './sync.js';
-import { API_ORIGIN, tornGet } from './api.js';
+import { API_ORIGIN, tornGet, endRequests, onRequestProgress } from './api.js';
 import { stackedBars, SERIES_VARS, OTHER_VAR, esc, hideTip } from './chart.js';
 
 const SESSION_KEY = 'torn.session.v1';   // { key, id, name, level } of the logged-in player
@@ -384,12 +384,12 @@ async function showTab(tab, updateHash = true) {
     await refreshStatus();
     renderActivity(inRange()); // the chart needs a visible container to size itself
   } else {
-    await tabModules[tab].render();
+    if (!(await renderTab(tab))) return;
     setStatus(tab === 'networth'
       ? 'Press "Refresh networth" to load your current networth.'
       : 'Press "Refresh battle stats" to load your current stats and training data.',
     tab === 'networth'
-      ? 'Uses 1 request. The first time it also loads a year of weekly history (up to 52 requests, about a minute).'
+      ? 'Uses about 9 requests. The first time it also loads a year of weekly history (up to 52 requests, about a minute).'
       : 'Uses about 5 requests. The first time it also loads a year of weekly history (up to 52 requests, about a minute).');
   }
 }
@@ -421,10 +421,36 @@ async function runTask(fn) {
   } finally {
     state.syncing = false;
     state.controller = null;
+    endRequests();
     setBusy(false);
-    if (session && tabModules[activeTab]) tabModules[activeTab].render();
+    if (session && tabModules[activeTab]) renderTab(activeTab);
   }
 }
+
+/** Render a tab, showing any error in the status card instead of failing silently. */
+async function renderTab(tab) {
+  try {
+    await tabModules[tab].render();
+    return true;
+  } catch (err) {
+    console.error(err);
+    setStatus(`Couldn't show the ${tab === 'battle' ? 'Battle stats' : 'Networth'} tab: ${err?.message || err}`, 'Your saved data is safe. Try Refresh, or reload the page.', true);
+    return false;
+  }
+}
+
+/** Progress bar in the status card: requests sent so far out of the requests this task needs. */
+function showRequestProgress({ planned, sent }) {
+  const box = $('statusProgress');
+  box.hidden = !planned;
+  if (!planned) return;
+  const pctDone = Math.min(100, (sent / planned) * 100);
+  box.querySelector('span').style.width = `${pctDone}%`;
+  box.setAttribute('aria-valuenow', String(sent));
+  box.setAttribute('aria-valuemax', String(planned));
+  $('statusProgressText').textContent = `${sent} of ${planned} requests · about ${fmtWait(Math.max(0, planned - sent) * 1.25)} left at the app's request limit`;
+}
+function fmtWait(sec) { return sec < 60 ? `${Math.ceil(sec)}s` : `${Math.ceil(sec / 6) / 10} min`; }
 
 function setBusy(busy) {
   $('syncBtn').disabled = busy;
@@ -522,7 +548,7 @@ async function restoreBackup(file) {
     state.logs = []; state.ids.clear(); state.hay.clear();
     addEntries(await allLogs());
     renderAll();
-    if (tabModules[activeTab]) await tabModules[activeTab].render();
+    if (tabModules[activeTab]) await renderTab(activeTab);
     await refreshStatus();
     $('statusMain').textContent = `Restored ${fmtInt(added)} new entries from the backup (${fmtInt(data.logs.length - added)} were already saved). ${$('statusMain').textContent}`;
   } catch (err) {
@@ -596,6 +622,7 @@ function wire() {
   $('syncBtn').addEventListener('click', onRefresh);
   document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
   window.addEventListener('hashchange', () => { if (session && tabFromHash() !== activeTab) showTab(tabFromHash(), false); });
+  onRequestProgress(showRequestProgress);
   networthTab.wire(runTask);
   battleTab.wire();
   $('stopBtn').addEventListener('click', () => state.controller?.abort());
@@ -655,7 +682,7 @@ function wire() {
   window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => {
     if (!session) return;
     if (activeTab === 'logs') renderActivity(inRange());
-    else tabModules[activeTab].render();
+    else renderTab(activeTab);
   }, 150); });
   window.addEventListener('scroll', hideTip, { passive: true });
   // Logged in or out in another tab: follow it.

@@ -215,3 +215,7 @@ button.tile.clickable.on { border-color: var(--text-primary); }
 .tile .more { float: right; color: var(--accent, var(--text-secondary)); text-decoration: underline; }
 .form-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
 .form-row input[type=number] { width: 160px; }
+.progress { margin-top: 8px; }
+.progress-bar { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; max-width: 480px; }
+.progress-bar span { display: block; height: 100%; width: 0; background: var(--series-1); border-radius: 4px; transition: width .3s; }
+.progress .hint { margin-top: 4px; font-variant-numeric: tabular-nums; }

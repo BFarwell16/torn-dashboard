@@ -4,6 +4,7 @@ import { allSnapshots, getCache, getMeta, setMeta } from './db.js';
 import { fetchBattleStats, fetchTrainingContext, backfillHistory, missingHistoryDates } from './torn.js';
 import { STATS, STAT_LABEL, parseGymPerks, gymsForStat, calibrate, energyPerDayFromLogs, planMonths, project } from './gym.js';
 import { lineChart, legendHtml, esc, fmtShort } from './chart.js';
+import { planRequests, plannedStep } from './api.js';
 import { slopePerDay, MILESTONES } from './networth.js';
 
 const $ = id => document.getElementById(id);
@@ -192,11 +193,13 @@ export function createBattleTab({ setStatus }) {
 
   /** Refresh: battle stats, bars, gym, perks, gym logs (5 requests; +1 weekly for the gym list) + missing history. */
   async function refresh({ key, signal, onWait }) {
-    setStatus('Loading your battle stats and training data…', 'About 5 requests.');
-    await fetchBattleStats(key, { signal, onWait });
-    await fetchTrainingContext(key, { signal, onWait });
-    await render();
     const missing = (await missingHistoryDates()).length;
+    // battle stats, bars, gym, perks, gym logs, gym list (+ any missing weekly history)
+    planRequests(6 + missing);
+    setStatus('Loading your battle stats and training data…', 'Requests are spaced out to stay under the limit.');
+    await fetchBattleStats(key, { signal, onWait });
+    await plannedStep(5, () => fetchTrainingContext(key, { signal, onWait }));
+    await render();
     if (missing) {
       await backfillHistory(key, {
         signal, onWait,
