@@ -100,7 +100,9 @@ function renderTiles(rows) {
   const n = rows.length;
   const newest = n ? rows[0].timestamp : 0;
   const oldest = n ? rows[n - 1].timestamp : 0;
-  const days = n ? Math.max(1, Math.ceil((newest - oldest) / 86400)) : 0;
+  // Calendar days covered, first and last day included, counted the same way as active days (local dates).
+  const dayStart = ts => { const d = tsDate(ts); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
+  const days = n ? Math.round((dayStart(newest) - dayStart(oldest)) / 86400000) + 1 : 0;
   const activeDays = new Set(rows.map(e => tsDate(e.timestamp).toDateString())).size;
   const typeCounts = new Map();
   for (const e of rows) typeCounts.set(title(e), (typeCounts.get(title(e)) || 0) + 1);
