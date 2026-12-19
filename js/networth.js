@@ -29,6 +29,16 @@ const GROUPS = [
   { key: 'points', label: 'Points', colorVar: '--series-4', parts: null },
 ];
 
+// How far ahead the networth chart and table project. Longer views add yearly columns.
+const HORIZONS = [
+  { days: 365, label: '1 year' },
+  { days: 730, label: '2 years' },
+  { days: 1095, label: '3 years' },
+  { days: 1826, label: '5 years' },
+];
+/** Columns for the projection table: the usual 1/3/6/12 months, plus 2, 3 and 5 years up to the chosen horizon. */
+const projectionPoints = horizon => [...MILESTONES, ...HORIZONS.filter(h => h.days > 365 && h.days <= horizon)];
+
 export const MILESTONES = [
   { days: 30, label: '1 month' },
   { days: 91, label: '3 months' },
@@ -60,7 +70,7 @@ function groupItems(nw) {
   });
 }
 
-const DEFAULTS = { window: 90, crimeWindow: 30, dividendValues: {}, reinvest: true, islandCost: 1.7e9, excludeCasino: true };
+const DEFAULTS = { window: 90, crimeWindow: 30, dividendValues: {}, reinvest: true, islandCost: 1.7e9, excludeCasino: true, horizon: 365 };
 
 // Passive income sources: tile order, colors, and which detail card each one opens.
 const SOURCES = [
@@ -89,6 +99,7 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     renderInventory(nw, (await getCache('inventoryValue'))?.v || null);
     document.querySelectorAll('#nwWindow button').forEach(b => b.classList.toggle('on', Number(b.dataset.days) === settings.window));
     document.querySelectorAll('#incCrimeWindow button').forEach(b => b.classList.toggle('on', Number(b.dataset.days) === settings.crimeWindow));
+    document.querySelectorAll('#nwHorizon button').forEach(b => b.classList.toggle('on', Number(b.dataset.days) === settings.horizon));
   }
 
   // Crime totals scan every saved log (can be 100k+), so keep the result until the logs, window or prices change.
@@ -148,7 +159,7 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     const rented = (properties || []).filter(p => p.rented && p.isPI);
     const rentPerIsland = rented.length ? rented.reduce((a, p) => a + p.rentPerDay, 0) / rented.length : 800000;
     const reinvest = settings.reinvest && perDay.total > 0
-      ? reinvestIslands({ dailyIncome: d => within(d).total - within(d - 1).total, cost: settings.islandCost, rentPerIsland, days: 365 })
+      ? reinvestIslands({ dailyIncome: d => within(d).total - within(d - 1).total, cost: settings.islandCost, rentPerIsland, days: settings.horizon })
       : null;
     return {
       dividends, properties, crimes, bank, bankRates, perDay, within, has, reinvest, rentPerIsland,
@@ -196,10 +207,11 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     const slope = slopePerDay(trendPts);
     const slopeWithCasino = slopePerDay(inWindow);
     const last = pts.at(-1);
+    const ms = projectionPoints(settings.horizon);
     let proj = [];
     if (slope != null && last) {
       const base = nw ? [nw.timestamp, nw.total] : last;
-      proj = [base, ...MILESTONES.map(m => [base[0] + m.days * 86400, base[1] + slope * m.days])];
+      proj = [base, ...ms.map(m => [base[0] + m.days * 86400, base[1] + slope * m.days])];
     }
     const inWin = casinoBetween(casino.events, inWindow[0]?.[0] ?? windowStart, nowTs);
     const covered = casino.oldestLog != null && casino.oldestLog <= windowStart + 86400;
@@ -216,15 +228,16 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
         <span class="hint">${casinoLine}</span></div>`;
     // Second projection: today's networth plus passive income only (dividends land on payout days).
     const start = nw ? [nw.timestamp, nw.total] : last;
-    const reinvested = d => income.reinvest?.extra[Math.min(d, 365)] || 0;
-    const islandsBy = d => income.reinvest?.islands[Math.min(d, 365)] || 0;
+    const reinvested = d => income.reinvest?.extra[Math.min(d, settings.horizon)] || 0;
+    const islandsBy = d => income.reinvest?.islands[Math.min(d, settings.horizon)] || 0;
     const incProj = [];
     if (income.loaded && start) {
-      const days = [...new Set([...Array.from({ length: 53 }, (_, i) => i * 7), ...MILESTONES.map(m => m.days)])].sort((a, b) => a - b);
+      const weeks = Math.ceil(settings.horizon / 7);
+      const days = [...new Set([...Array.from({ length: weeks + 1 }, (_, i) => Math.min(i * 7, settings.horizon)), ...ms.map(m => m.days)])].sort((a, b) => a - b);
       for (const d of days) incProj.push([start[0] + d * 86400, start[1] + income.within(d).total + reinvested(d)]);
     }
     // The trend line also gets rent from islands bought with passive income (the trend can't know about those).
-    if (proj.length) proj = proj.map(([t, v], i) => [t, v + (i ? reinvested(MILESTONES[i - 1].days) : 0)]);
+    if (proj.length) proj = proj.map(([t, v], i) => [t, v + (i ? reinvested(ms[i - 1].days) : 0)]);
     $('nwLegend').innerHTML = legendHtml([
       { name: proj.length ? 'Networth, then trend projection' : 'Networth', colorVar: '--series-1' },
       ...(incProj.length ? [{ name: 'Networth plus passive income only', colorVar: '--series-2', dashed: true }] : []),
@@ -243,7 +256,7 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     });
     const base = proj[0] || start;
     if (!base) { $('nwProjection').innerHTML = ''; return; }
-    const cols = MILESTONES.map(m => ({ ...m, inc: income.within(m.days), trend: slope != null ? slope * m.days : null }));
+    const cols = ms.map(m => ({ ...m, inc: income.within(m.days), trend: slope != null ? slope * m.days : null }));
     const cell = v => `<td class="num${v == null ? '' : v >= 0 ? ' up' : ' down'}">${v == null ? '–' : signedMoney(v)}</td>`;
     const row = (label, f, cls = '') => `<tr class="${cls}"><td>${label}</td>${cols.map(c => cell(f(c))).join('')}</tr>`;
     const dot = v => `<i class="dot" style="background:var(${v})"></i>`;
@@ -486,6 +499,11 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
       render();
     }));
     $('nwInvBtn').addEventListener('click', () => runTask(runInventory));
+    document.querySelectorAll('#nwHorizon button').forEach(b => b.addEventListener('click', async () => {
+      settings.horizon = Number(b.dataset.days);
+      await setMeta('networthSettings', settings);
+      render();
+    }));
     document.querySelectorAll('#incCrimeWindow button').forEach(b => b.addEventListener('click', async () => {
       settings.crimeWindow = Number(b.dataset.days);
       await setMeta('networthSettings', settings);
