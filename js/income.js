@@ -212,3 +212,67 @@ export function reinvestIslands({ dailyIncome, cost, rentPerIsland, days = 365 }
   }
   return { extra, islands };
 }
+
+// ---------- casino results (to leave out of the networth trend) ------------------------
+
+const num = v => Number(v) || 0;
+const sumValues = list => (Array.isArray(list) ? list : [list]).reduce((a, o) => a + Object.values(o || {}).reduce((b, v) => b + num(v), 0), 0);
+const stake = d => num(d.bet_amount ?? d.bet ?? d.cost ?? d.value ?? d.amount);
+
+/**
+ * Money each casino log moves, by Torn log type id. Stakes count when they are
+ * placed and winnings when they are paid, so a loss that only repeats an earlier
+ * stake (craps, blackjack, high-low) counts as 0. Bookie bets count when settled.
+ */
+const CASINO_MONEY = {
+  8300: d => num(d.won_amount) - num(d.bet_amount), 8301: d => -num(d.bet_amount),              // slots
+  8305: d => num(d.won_amount) - num(d.bet_amount), 8306: d => -num(d.bet_amount),              // roulette
+  8320: d => num(d.won_amount) - num(d.bet_amount), 8321: d => num(d.won_amount) - num(d.bet_amount), // keno
+  8310: d => -stake(d), 8314: d => num(d.pot ?? d.value), 8315: d => num(d.pot ?? d.value),      // high-low
+  8330: d => -sumValues(d.bets), 8331: d => sumValues(d.winnings),                               // craps
+  8340: d => -num(d.cost), 8341: d => num(d.won_amount ?? d.prize ?? d.money ?? d.amount ?? d.winnings), // lottery
+  8350: d => -num(d.bet), 8352: d => -num(d.bet), 8353: d => -num(d.bet),                        // blackjack stakes
+  8355: d => num(d.winnings), 8358: d => num(d.money), 8359: d => num(d.money),                  // blackjack returns
+  8356: d => -num(d.losses ?? d.money ?? d.bet), 8357: d => num(d.winnings ?? d.money),          // blackjack insurance
+  8370: d => -num(d.cost), 8374: d => num(d.money),                                              // spin the wheel
+  8390: d => -stake(d), 8391: d => -stake(d), 8395: d => num(d.pot), 8399: d => stake(d),       // russian roulette
+  8410: d => -num(d.value), 8411: d => num(d.value),                                             // poker table buy-in / cash-out
+  8412: d => -stake(d), 8413: d => stake(d), 8444: d => num(d.value),                            // poker tournaments
+  8451: d => -num(d.bet), 8452: d => num(d.winnings) - num(d.bet),                               // bookie (old)
+  8461: d => -num(d.bet), 8462: d => num(d.winnings) - num(d.bet),                               // bookie
+};
+
+/** Casino money events from saved logs, oldest first: [{ ts, delta }]. */
+export function casinoEvents(logs) {
+  const out = [];
+  for (const e of logs) {
+    const f = CASINO_MONEY[e.details?.id];
+    if (!f) continue;
+    const delta = f(e.data || {});
+    if (delta) out.push({ ts: e.timestamp, delta });
+  }
+  return out.sort((a, b) => a.ts - b.ts);
+}
+
+/**
+ * Networth points with casino results taken out: each point minus everything the
+ * casino added or took between the first point and that one.
+ */
+export function withoutCasino(points, events) {
+  let i = 0;
+  let cum = 0;
+  const start = points.length ? points[0][0] : 0;
+  while (i < events.length && events[i].ts <= start) i++;
+  return points.map(([ts, v]) => {
+    while (i < events.length && events[i].ts <= ts) cum += events[i++].delta;
+    return [ts, v - cum];
+  });
+}
+
+/** Casino total between two times. */
+export function casinoBetween(events, from, to) {
+  let total = 0;
+  let count = 0;
+  for (const e of events) if (e.ts > from && e.ts <= to) { total += e.delta; count++; }
+  return { total, count };
+}

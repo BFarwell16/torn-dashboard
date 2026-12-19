@@ -219,3 +219,4 @@ button.tile.clickable.on { border-color: var(--text-primary); }
 .progress-bar { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; max-width: 480px; }
 .progress-bar span { display: block; height: 100%; width: 0; background: var(--series-1); border-radius: 4px; transition: width .3s; }
 .progress .hint { margin-top: 4px; font-variant-numeric: tabular-nums; }
+.casino-line { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }

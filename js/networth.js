@@ -3,7 +3,8 @@
 import { allSnapshots, allLogs, countLogs, getCache, getMeta, setMeta } from './db.js';
 import { fetchNetworth, backfillHistory, missingHistoryDates, valueInventory, INVENTORY_CATEGORIES,
   fetchStocks, fetchProperties, fetchPointPrice, fetchItemCatalog, fetchMoney, fetchBankRates } from './torn.js';
-import { stockDividends, dividendsWithin, propertyIncome, crimeIncome, bankInterest, reinvestIslands } from './income.js';
+import { stockDividends, dividendsWithin, propertyIncome, crimeIncome, bankInterest, reinvestIslands,
+  casinoEvents, withoutCasino, casinoBetween } from './income.js';
 import { planRequests, plannedStep } from './api.js';
 import { lineChart, legendHtml, esc, fmtMoneyShort } from './chart.js';
 
@@ -59,7 +60,7 @@ function groupItems(nw) {
   });
 }
 
-const DEFAULTS = { window: 90, crimeWindow: 30, dividendValues: {}, reinvest: true, islandCost: 1.7e9 };
+const DEFAULTS = { window: 90, crimeWindow: 30, dividendValues: {}, reinvest: true, islandCost: 1.7e9, excludeCasino: true };
 
 // Passive income sources: tile order, colors, and which detail card each one opens.
 const SOURCES = [
@@ -80,9 +81,10 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     const nw = (await getCache('networth'))?.v || null;
     const snaps = await allSnapshots();
     const income = await computeIncome();
+    const casino = await casinoHistory();
     renderNow(nw, snaps);
     renderBreakdown(nw);
-    renderTrend(nw, snaps, income);
+    renderTrend(nw, snaps, income, casino);
     renderIncome(income);
     renderInventory(nw, (await getCache('inventoryValue'))?.v || null);
     document.querySelectorAll('#nwWindow button').forEach(b => b.classList.toggle('on', Number(b.dataset.days) === settings.window));
@@ -98,6 +100,20 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     const key = `${count}|${settings.crimeWindow}|${Object.keys(catalog).length}|${hour}`;
     if (crimeMemo?.key !== key) crimeMemo = { key, value: crimeIncome(await allLogs(), catalog, settings.crimeWindow) };
     return crimeMemo.value;
+  }
+
+  // Casino money events from every saved log; kept until the number of saved logs changes.
+  let casinoMemo = null;
+  async function casinoHistory() {
+    const count = await countLogs();
+    if (!count) return { events: [], logCount: 0, oldestLog: null };
+    if (casinoMemo?.count !== count) {
+      const logs = await allLogs();
+      let oldest = null;
+      for (const e of logs) if (oldest == null || e.timestamp < oldest) oldest = e.timestamp;
+      casinoMemo = { count, value: { events: casinoEvents(logs), logCount: count, oldestLog: oldest } };
+    }
+    return casinoMemo.value;
   }
 
   /** Everything the passive income sections and the projection breakdown need. */
@@ -169,21 +185,35 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
       </div>`).join('');
   }
 
-  function renderTrend(nw, snaps, income) {
+  function renderTrend(nw, snaps, income, casino) {
     const pts = snaps.filter(s => s.networth != null).map(s => [s.ts, s.networth]);
     const nowTs = Date.now() / 1000;
-    const inWindow = pts.filter(p => p[0] >= nowTs - settings.window * 86400);
-    const slope = slopePerDay(inWindow);
+    const windowStart = nowTs - settings.window * 86400;
+    const inWindow = pts.filter(p => p[0] >= windowStart);
+    // The trend leaves out casino wins and losses: networth minus what the casino added or took along the way.
+    const excluding = settings.excludeCasino && casino.events.length > 0;
+    const trendPts = excluding ? withoutCasino(inWindow, casino.events) : inWindow;
+    const slope = slopePerDay(trendPts);
+    const slopeWithCasino = slopePerDay(inWindow);
     const last = pts.at(-1);
     let proj = [];
     if (slope != null && last) {
       const base = nw ? [nw.timestamp, nw.total] : last;
       proj = [base, ...MILESTONES.map(m => [base[0] + m.days * 86400, base[1] + slope * m.days])];
     }
-    $('nwRate').innerHTML = slope == null
+    const inWin = casinoBetween(casino.events, inWindow[0]?.[0] ?? windowStart, nowTs);
+    const covered = casino.oldestLog != null && casino.oldestLog <= windowStart + 86400;
+    const casinoLine = !casino.events.length
+      ? (casino.logCount ? 'No casino bets found in your saved logs.' : 'Casino results can\'t be left out until your logs are downloaded on the Logs tab.')
+      : `Casino in this window: <strong class="${inWin.total >= 0 ? 'up' : 'down'}">${signedMoney(inWin.total)}</strong> from ${inWin.count.toLocaleString()} bets and payouts${
+        excluding ? `, left out of the trend (with it: ${slopeWithCasino == null ? '–' : `${signedMoney(slopeWithCasino)} / day`}).` : ', included in the trend.'}${
+        covered ? '' : ' Your saved logs don\'t reach back to the start of this window yet, so only part of it is left out; finish downloading on the Logs tab.'}`;
+    $('nwRate').innerHTML = (slope == null
       ? '<span class="hint">Not enough history in this window yet. Press Refresh to load a year of weekly history.</span>'
       : `<span class="big ${slope >= 0 ? 'up' : 'down'}">${signedMoney(slope)} / day</span>
-         <span class="hint">straight-line trend through ${inWindow.length} data points from the last ${settings.window} days</span>`;
+         <span class="hint">straight-line trend through ${inWindow.length} data points from the last ${settings.window} days${excluding ? ', casino left out' : ''}</span>`) +
+      `<div class="casino-line"><label><input type="checkbox" id="nwExcludeCasino" ${settings.excludeCasino ? 'checked' : ''}> Leave casino and bookie results out of the trend</label>
+        <span class="hint">${casinoLine}</span></div>`;
     // Second projection: today's networth plus passive income only (dividends land on payout days).
     const start = nw ? [nw.timestamp, nw.total] : last;
     const reinvested = d => income.reinvest?.extra[Math.min(d, 365)] || 0;
@@ -232,7 +262,7 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
     const projected = c => base[1] + (c.trend ?? c.inc.total) + reinvested(c.days);
     const reinvestNote = income.reinvest
       ? `Reinvesting: every ${fmtMoneyShort(settings.islandCost)} of passive income buys another private island, which then earns ${fmtMoneyShort(income.rentPerIsland)} a day (your current average rent) and adds to the pile. The island's cost turns cash into property, so only its rent changes networth.`
-      : 'Reinvesting into new islands is switched off.';
+      : settings.reinvest ? 'Reinvesting starts counting once passive income is loaded (press Refresh networth).' : 'Reinvesting into new islands is switched off.';
     $('nwProjection').innerHTML = `
       <div class="scroll-x"><table class="breakdown"><thead><tr><th>Where the change comes from</th>
         ${cols.map(c => `<th class="num">${c.label}<br><span class="hint">${esc(new Date((base[0] + c.days * 86400) * 1000).toLocaleDateString())}</span></th>`).join('')}</tr></thead>
@@ -244,7 +274,7 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
         <label><input type="checkbox" id="nwReinvest" ${settings.reinvest ? 'checked' : ''}> Reinvest passive income into a new private island every</label>
         <input type="number" id="nwIslandCost" min="100000000" step="50000000" value="${settings.islandCost}" aria-label="Private island cost"> <span class="hint">(${fmtMoneyShort(settings.islandCost)})</span>
       </div>
-      <p class="hint">The trend assumes your networth keeps changing at its average rate over the chosen window; big one-off purchases or sales move it a lot.
+      <p class="hint">The trend assumes your networth keeps changing at its average rate over the chosen window${settings.excludeCasino ? ', leaving out casino and bookie wins and losses' : ''}; big one-off purchases or sales move it a lot.
       Passive income counts dividends on the days they pay out, rent and bank interest at today's daily rates as if leases and the investment renew, and crimes at your rate from the last ${settings.crimeWindow} days.
       "Everything else" is the trend minus passive income. ${reinvestNote}</p>`;
   }
@@ -467,6 +497,12 @@ export function createNetworthTab({ setStatus, getPlayerId }) {
       if (!card) return;
       openCard = openCard === card ? null : card;
       render().then(() => { if (openCard) $(`incCard-${openCard}`).scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+    });
+    $('nwRate').addEventListener('change', async e => {
+      if (e.target.id !== 'nwExcludeCasino') return;
+      settings.excludeCasino = e.target.checked;
+      await setMeta('networthSettings', settings);
+      render();
     });
     // Island reinvestment assumption.
     $('nwProjection').addEventListener('change', async e => {
